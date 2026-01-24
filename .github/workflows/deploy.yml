@@ -12,9 +12,16 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
 
+    env:
+      ECR_REPOSITORY: chalani-node-app
+      IMAGE_TAG: ${{ github.sha }}
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Install jq
+        run: sudo apt-get update && sudo apt-get install -y jq
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -29,20 +36,40 @@ jobs:
       - name: Build, tag, push image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          ECR_REPOSITORY: chalani-node-app
-          IMAGE_TAG: ${{ github.sha }}
         run: |
           docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG ./app
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
 
       - name: Update ECS task definition
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
-          TASK_DEF=$(aws ecs describe-task-definition --task-definition chalani-node-app-task --query taskDefinition)
-          NEW_TASK_DEF=$(echo $TASK_DEF | jq --arg IMAGE "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" '.containerDefinitions[0].image = $IMAGE | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)')
+          TASK_DEF=$(aws ecs describe-task-definition \
+            --task-definition chalani-node-app-task \
+            --query taskDefinition)
+
+          NEW_TASK_DEF=$(echo $TASK_DEF | jq \
+            --arg IMAGE "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+            '.containerDefinitions[0].image = $IMAGE
+             | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)')
+
           echo "$NEW_TASK_DEF" > taskdef.json
-          NEW_REVISION=$(aws ecs register-task-definition --cli-input-json file://taskdef.json --query taskDefinition.revision --output text)
+
+          NEW_REVISION=$(aws ecs register-task-definition \
+            --cli-input-json file://taskdef.json \
+            --query taskDefinition.revision \
+            --output text)
+
+          echo "NEW_REVISION=$NEW_REVISION" >> $GITHUB_ENV
 
       - name: Deploy to ECS
         run: |
-          aws ecs update-service --cluster chalani-node-app-cluster --service chalani-node-app-service --task-definition chalani-node-app-task:$NEW_REVISION --force-new-deployment
-          aws ecs wait services-stable --cluster chalani-node-app-cluster --services chalani-node-app-service
+          aws ecs update-service \
+            --cluster chalani-node-app-cluster \
+            --service chalani-node-app-service \
+            --task-definition chalani-node-app-task:$NEW_REVISION \
+            --force-new-deployment
+
+          aws ecs wait services-stable \
+            --cluster chalani-node-app-cluster \
+            --services chalani-node-app-service
